@@ -8,6 +8,24 @@ Agents now sit in front of hundreds or thousands of MCP tools. Preloading them a
 tool search over descriptions misses the tools a task *actually* ends up calling, especially the second server a task
 needs. **Deja remembers, in a HydraDB graph, what past tasks needed, and gets sharper with every task it serves.** That memory (similar past tasks vote for the tools that worked for them) is what beats tool search: +9.9 points over Claude Code's own tool search on whole tasks, at a thirteenth of the tokens. The rest of the graph (word and co-use hops, failed calls, quarantine, the live catalog) adds about a point to ranking; its job is keeping that memory correct and shared as tools fail and change.
 
+## Install
+
+The installable server is that votes-only memory, in a SQLite file on your machine. One command registers it with Claude Code:
+
+```bash
+uvx deja install
+```
+
+From a checkout of this repo, before the package is on PyPI:
+
+```bash
+uv run deja install
+```
+
+`deja install` writes `~/.deja/upstreams.json` when that file is missing (your servers, in the usual `mcpServers` format) and runs `claude mcp add`. `deja install --print` prints the command and an `mcp.json` fragment for any other MCP client. The server it registers is `deja serve`, with `DEJA_RAMP=20` and `DEJA_BUDGET=1000` (a catalog of about 60 tools; the benchmark's 400 and 2,000 were fit on Toucan's 2,236). Memory is `~/.deja/deja.sqlite`. It starts empty, and its weight ramps up over the first 20 tasks. `DEJA_HOME` moves the directory.
+
+`uv run python product_check.py` is the end-to-end check: a scripted client, three fixture servers, no HydraDB.
+
 ## Results
 
 **The served model learns only from tool calls that worked** (12–15% of recorded calls errored), abstains when nothing in
@@ -256,8 +274,8 @@ Paired over tasks: Deja vs Claude Code's tool search on calling every needed too
 
 ## Use it with your agent: the MCP proxy
 
-`proxy.py` is an MCP server that sits in front of your real MCP servers and learns from your agent's traffic, into
-HydraDB. The agent sees two tools, so it works with any MCP client:
+The installable server above is the votes-only memory in SQLite. `proxy.py` is the same two tools with that memory kept
+in HydraDB, which is what the tables in this README measure. The agent sees two tools, so it works with any MCP client:
 
 - `deja_load_tools(task, more=[])`: the loadout for this task. Full schemas for the tools Deja picks within the token
   budget, plus one-line listings of the next few. `more=[names]` loads listed ones (logged as loadout misses).
@@ -297,18 +315,14 @@ eight), and the first `deja_load_tools` waits for them. Tool and task embeddings
 start pays for embedding long tool descriptions.
 
 ```bash
+uvx deja install          # local SQLite memory. From a checkout: uv run deja install
+# the HydraDB proxy, same two tools, memory in the graph:
 BUCKET=deja-proxy ./hydra.sh
 cp upstreams.example.json upstreams.json          # your servers, in the usual mcpServers format (command/args/env or url)
 claude mcp add -s user deja -e DEJA_RAMP=20 -e DEJA_BUDGET=1000 -- uv run --directory "$PWD" python proxy.py upstreams.json
-# or any MCP client, over stdio. RAMP/BUDGET suit a ~60-tool catalog; the defaults (400, 2000) were fit on Toucan's 2,236.
 ```
 
-What it doesn't do yet: memory starts empty (Toucan's memory doesn't transfer, the tool names differ), and memory's
-weight ramps up over the first `DEJA_RAMP` tasks (400, fit on Toucan's 2,236-tool catalog; a small catalog can use far
-fewer); the abstain rule isn't applied, because it was fit on Toucan and would abstain on everything while memory is
-empty; only one proxy learns at a time (a second session's proxy serves loadouts but doesn't learn); and it has seen a
-handful of real Claude Code tasks, not enough for real-traffic numbers. Exposing loaded tools natively (via `tools/list_changed`) instead of through `deja_call` is also left out:
-client support for refreshing tools mid-session varies.
+What it doesn't do yet: memory starts empty (Toucan's memory doesn't transfer, the tool names differ). On `deja serve` the memory weight ramps over the first `DEJA_RAMP` tasks (20 from `deja install`; 400 in the benchmark, fit on Toucan's 2,236-tool catalog). The abstain rule isn't applied, because it was fit on Toucan and would abstain on everything while memory is empty. Only one server learns at a time (a second session serves the loadouts it read at startup). It has seen a handful of real Claude Code tasks, not enough for real-traffic numbers. Exposing loaded tools natively (via `tools/list_changed`) instead of through `deja_call` is also left out: client support for refreshing tools mid-session varies. HydraDB remains the shared store behind `proxy.py`.
 
 ## Limitations
 
@@ -372,7 +386,8 @@ uv run python subst_check.py        # removed tools with a live near-twin: votes
 uv run --with matplotlib python charts.py docs/img
 uv run python server.py             # bulk-load graph, held-out check, page + /api/loadout on :8090
 ./deploy.sh ubuntu@<vm>             # Ubuntu VM (x86_64 or arm64), opens port 80
-uv run python proxy_check.py        # the MCP proxy end to end (needs HydraDB up) -> data/proxy_check.json
+uv run python product_check.py      # local MCP server end to end (no HydraDB) -> data/product_check.json
+uv run python proxy_check.py        # the HydraDB proxy end to end -> data/proxy_check.json
 uv run python success_weight.py     # votes weighted by Toucan's judge score; why in-memory misses happen -> data/success_weight.json
 uv run python agent_bench.py prep && uv run python agent_bench.py run 199 && uv run python agent_bench.py report   # Claude Code, 3 arms -> data/bench.json
 uv run python make_readme.py        # regenerate this README's tables from the results
